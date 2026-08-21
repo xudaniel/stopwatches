@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Stopwatches</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --card: #1a1d24;
+    --card-edge: #272b34;
+    --accent: #4f8cff;
+    --accent-soft: #4f8cff22;
+    --text: #e7eaf0;
+    --muted: #8b92a3;
+    --good: #3ecf8e;
+    --danger: #ff5d5d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 40px 20px;
+  }
+  h1 { font-size: 22px; font-weight: 600; letter-spacing: .3px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 28px; }
+  .global { display: flex; gap: 10px; margin-bottom: 28px; flex-wrap: wrap; justify-content: center; }
+  .global button {
+    background: var(--card);
+    border: 1px solid var(--card-edge);
+    color: var(--text);
+    padding: 9px 18px;
+    border-radius: 10px;
+    font-size: 13px;
+    cursor: pointer;
+    transition: background .15s, border-color .15s;
+  }
+  .global button:hover { background: #232732; border-color: var(--accent); }
+  .global button.add { background: var(--accent-soft); border-color: var(--accent); }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 20px;
+    width: 100%;
+    max-width: 960px;
+  }
+  .card {
+    position: relative;
+    background: var(--card);
+    border: 1px solid var(--card-edge);
+    border-radius: 18px;
+    padding: 22px 20px 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    transition: border-color .2s, box-shadow .2s;
+  }
+  .card.running { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .remove {
+    position: absolute;
+    top: 10px; right: 10px;
+    width: 26px; height: 26px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    transition: background .15s, color .15s;
+  }
+  .remove:hover { background: #2a1d1f; color: var(--danger); }
+  .name {
+    background: transparent;
+    border: none;
+    color: var(--text);
+    font-size: 16px;
+    font-weight: 600;
+    text-align: center;
+    width: 100%;
+    padding: 4px 24px;
+    border-radius: 8px;
+    margin-bottom: 16px;
+    outline: none;
+  }
+  .name:hover, .name:focus { background: #0f1115; }
+  .display {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    letter-spacing: .5px;
+    margin: 4px 0 18px;
+    user-select: none;
+    display: flex;
+    align-items: baseline;
+  }
+  .display .main { font-size: 40px; }
+  .display .cs { font-size: 24px; color: var(--muted); width: 38px; text-align: left; margin-left: 3px; }
+  .card.running .display .cs { color: var(--accent); }
+  .controls { display: flex; gap: 10px; }
+  .controls button {
+    border: none;
+    border-radius: 10px;
+    padding: 10px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    min-width: 78px;
+    transition: filter .15s;
+  }
+  .controls button:hover { filter: brightness(1.12); }
+  .start { background: var(--good); color: #06281b; }
+  .pause { background: #f5c451; color: #2c2206; }
+  .reset { background: var(--card-edge); color: var(--text); }
+</style>
+</head>
+<body>
+  <h1>Stopwatches</h1>
+  <div class="sub">Add as many as you like. Name each one. Start them individually or all together.</div>
+
+  <div class="global">
+    <button id="add" class="add">+ Add stopwatch</button>
+    <button id="startAll">Start all</button>
+    <button id="pauseAll">Pause all</button>
+    <button id="resetAll">Reset all</button>
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+  <script>
+  // Format elapsed milliseconds as { main: "MM:SS" or "H:MM:SS", cs: "00" } (centiseconds).
+  function fmt(ms) {
+    const totalCs = Math.floor(ms / 10);          // hundredths of a second
+    const cs = totalCs % 100;
+    const totalSec = Math.floor(totalCs / 100);
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    const pad = n => String(n).padStart(2, "0");
+    const main = h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+    return { main, cs: pad(cs) };
+  }
+
+  const grid = document.getElementById("grid");
+  const watches = [];
+
+  class Stopwatch {
+    constructor(name) {
+      this.elapsed = 0;       // accumulated ms while paused
+      this.startedAt = 0;     // performance.now() when last started
+      this.running = false;
+      this.build(name);
+      this.render();
+    }
+
+    build(name) {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `
+        <button class="remove" title="Remove">&times;</button>
+        <input class="name" value="${name}" maxlength="24" />
+        <div class="display"><span class="main">00:00</span><span class="cs">.00</span></div>
+        <div class="controls">
+          <button class="start">Start</button>
+          <button class="reset">Reset</button>
+        </div>`;
+      this.el = card;
+      this.main = card.querySelector(".main");
+      this.cs = card.querySelector(".cs");
+      this.startBtn = card.querySelector(".start");
+      this.resetBtn = card.querySelector(".reset");
+
+      this.startBtn.onclick = () => this.toggle();
+      this.resetBtn.onclick = () => this.reset();
+      card.querySelector(".remove").onclick = () => this.remove();
+      grid.appendChild(card);
+    }
+
+    now() {
+      return this.running ? this.elapsed + (performance.now() - this.startedAt) : this.elapsed;
+    }
+
+    toggle() { this.running ? this.pause() : this.start(); }
+
+    start() {
+      if (this.running) return;
+      this.startedAt = performance.now();
+      this.running = true;
+      this.render();
+    }
+
+    pause() {
+      if (!this.running) return;
+      this.elapsed += performance.now() - this.startedAt;
+      this.running = false;
+      this.render();
+    }
+
+    reset() {
+      this.running = false;
+      this.elapsed = 0;
+      this.render();
+    }
+
+    remove() {
+      const i = watches.indexOf(this);
+      if (i !== -1) watches.splice(i, 1);
+      this.el.remove();
+    }
+
+    render() {
+      const { main, cs } = fmt(this.now());
+      this.main.textContent = main;
+      this.cs.textContent = "." + cs;
+      this.startBtn.textContent = this.running ? "Pause" : "Start";
+      this.startBtn.className = this.running ? "pause" : "start";
+      this.el.classList.toggle("running", this.running);
+    }
+  }
+
+  function add() {
+    watches.push(new Stopwatch("Stopwatch " + (watches.length + 1)));
+  }
+
+  document.getElementById("add").onclick = add;
+  document.getElementById("startAll").onclick = () => watches.forEach(w => w.start());
+  document.getElementById("pauseAll").onclick = () => watches.forEach(w => w.pause());
+  document.getElementById("resetAll").onclick = () => watches.forEach(w => w.reset());
+
+  // Start with three.
+  for (let i = 0; i < 3; i++) add();
+
+  function tickAll() { watches.forEach(w => { if (w.running) w.render(); }); }
+  // rAF for smooth updates while visible...
+  function loop() { tickAll(); requestAnimationFrame(loop); }
+  requestAnimationFrame(loop);
+  // ...plus an interval so the hundredths keep advancing in a backgrounded tab.
+  setInterval(tickAll, 25);
+  </script>
+</body>
+</html>
