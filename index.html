@@ -43,6 +43,7 @@
   }
   .global button:hover { background: #232732; border-color: var(--accent); }
   .global button.add { background: var(--accent-soft); border-color: var(--accent); }
+  .global button.clear:hover { border-color: var(--danger); color: var(--danger); }
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -121,18 +122,21 @@
 </head>
 <body>
   <h1>Stopwatches</h1>
-  <div class="sub">Add as many as you like. Name each one. Start them individually or all together.</div>
+  <div class="sub">Add as many as you like. Name each one. Your setup is saved automatically.</div>
 
   <div class="global">
     <button id="add" class="add">+ Add stopwatch</button>
     <button id="startAll">Start all</button>
     <button id="pauseAll">Pause all</button>
     <button id="resetAll">Reset all</button>
+    <button id="clearAll" class="clear">Clear all</button>
   </div>
 
   <div class="grid" id="grid"></div>
 
   <script>
+  const STORAGE_KEY = "stopwatches.v1";
+
   // Format elapsed milliseconds as { main: "MM:SS" or "H:MM:SS", cs: "00" } (centiseconds).
   function fmt(ms) {
     const totalCs = Math.floor(ms / 10);          // hundredths of a second
@@ -149,12 +153,42 @@
   const grid = document.getElementById("grid");
   const watches = [];
 
+  // --- Persistence -------------------------------------------------------
+  // Times use Date.now() (wall-clock epoch ms) so a running watch can be
+  // restored with the time that elapsed while the page was closed.
+  let saveTimer = null;
+  function saveState() {
+    // Coalesce rapid changes (e.g. typing a name) into one debounced write.
+    // setTimeout keeps working in a backgrounded tab, unlike requestAnimationFrame.
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      const data = watches.map(w => ({
+        name: w.nameInput.value,
+        elapsed: w.elapsed,
+        running: w.running,
+        startedAt: w.startedAt,
+      }));
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) {}
+    }, 150);
+  }
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;                 // never saved -> caller uses defaults
+      const data = JSON.parse(raw);
+      return Array.isArray(data) ? data : null;
+    } catch (e) { return null; }
+  }
+
   class Stopwatch {
-    constructor(name) {
-      this.elapsed = 0;       // accumulated ms while paused
-      this.startedAt = 0;     // performance.now() when last started
-      this.running = false;
-      this.build(name);
+    constructor(state) {
+      state = state || {};
+      this.elapsed = Number(state.elapsed) || 0;   // ms accumulated while paused
+      this.running = !!state.running;
+      this.startedAt = Number(state.startedAt) || 0; // Date.now() when last started
+      this.build(state.name || ("Stopwatch " + (watches.length + 1)));
       this.render();
     }
 
@@ -163,13 +197,15 @@
       card.className = "card";
       card.innerHTML = `
         <button class="remove" title="Remove">&times;</button>
-        <input class="name" value="${name}" maxlength="24" />
+        <input class="name" value="" maxlength="24" />
         <div class="display"><span class="main">00:00</span><span class="cs">.00</span></div>
         <div class="controls">
           <button class="start">Start</button>
           <button class="reset">Reset</button>
         </div>`;
       this.el = card;
+      this.nameInput = card.querySelector(".name");
+      this.nameInput.value = name;
       this.main = card.querySelector(".main");
       this.cs = card.querySelector(".cs");
       this.startBtn = card.querySelector(".start");
@@ -177,40 +213,45 @@
 
       this.startBtn.onclick = () => this.toggle();
       this.resetBtn.onclick = () => this.reset();
+      this.nameInput.oninput = () => saveState();
       card.querySelector(".remove").onclick = () => this.remove();
       grid.appendChild(card);
     }
 
     now() {
-      return this.running ? this.elapsed + (performance.now() - this.startedAt) : this.elapsed;
+      return this.running ? this.elapsed + (Date.now() - this.startedAt) : this.elapsed;
     }
 
     toggle() { this.running ? this.pause() : this.start(); }
 
     start() {
       if (this.running) return;
-      this.startedAt = performance.now();
+      this.startedAt = Date.now();
       this.running = true;
       this.render();
+      saveState();
     }
 
     pause() {
       if (!this.running) return;
-      this.elapsed += performance.now() - this.startedAt;
+      this.elapsed += Date.now() - this.startedAt;
       this.running = false;
       this.render();
+      saveState();
     }
 
     reset() {
       this.running = false;
       this.elapsed = 0;
       this.render();
+      saveState();
     }
 
     remove() {
       const i = watches.indexOf(this);
       if (i !== -1) watches.splice(i, 1);
       this.el.remove();
+      saveState();
     }
 
     render() {
@@ -223,17 +264,30 @@
     }
   }
 
-  function add() {
-    watches.push(new Stopwatch("Stopwatch " + (watches.length + 1)));
+  function add(state) {
+    const w = new Stopwatch(state);
+    watches.push(w);
+    saveState();
+    return w;
   }
 
-  document.getElementById("add").onclick = add;
+  document.getElementById("add").onclick = () => add();
   document.getElementById("startAll").onclick = () => watches.forEach(w => w.start());
   document.getElementById("pauseAll").onclick = () => watches.forEach(w => w.pause());
   document.getElementById("resetAll").onclick = () => watches.forEach(w => w.reset());
+  document.getElementById("clearAll").onclick = () => {
+    if (watches.length && !confirm("Remove all stopwatches and clear saved data?")) return;
+    watches.splice(0).forEach(w => w.el.remove());
+    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+  };
 
-  // Start with three.
-  for (let i = 0; i < 3; i++) add();
+  // Restore saved state, or fall back to three fresh stopwatches on first visit.
+  const saved = loadState();
+  if (saved && saved.length) {
+    saved.forEach(s => add(s));
+  } else if (!saved) {
+    for (let i = 0; i < 3; i++) add();
+  }
 
   function tickAll() { watches.forEach(w => { if (w.running) w.render(); }); }
   // rAF for smooth updates while visible...
